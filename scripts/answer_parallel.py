@@ -88,7 +88,12 @@ shortened or vary slightly between the question and the figure (for example a mo
 without its prefix); match on what is plotted. Otherwise read the requested value carefully: give
 the number(s) on the first line with units, and on the second line say which panel, series and bar
 or point you read."""
-READ_NOTE = "\nDirect reading of the original figure image for this question (more exact than an estimate): "
+READ_NOTES = {
+    "question": "\nDirect reading of the original figure image for this question (more exact than an estimate): ",
+    # does not assert the figure fits the question, so scope checks (U.S. vs global, year) stay with the answerer
+    "neutral": "\nA reader looked at the original figure image (more exact than an estimate); check that the "
+               "figure's scope (region, year, system) matches the question before using it. Reading: ",
+}
 
 
 def figure_header(text):
@@ -145,10 +150,13 @@ def main(argv=None):
     p.add_argument("--figure-read", type=int, default=0, help="re-read up to N figure images for the question")
     p.add_argument("--figure-top", type=int, default=8, help="only figures among the top M passages")
     p.add_argument("--figure-prompt", default="scope")
+    p.add_argument("--read-note", choices=sorted(READ_NOTES), default="question")
     p.add_argument("--figure-rescue", type=int, default=0,
                    help="if the answer is is_blank, re-read up to N unread figures with a relaxed prompt")
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--allow-code-change", action="store_true",
+                   help="resume even if this script changed since the run started (other settings must match)")
     args = p.parse_args(argv)
 
     if args.prompt_file:
@@ -161,7 +169,8 @@ def main(argv=None):
     chunks_path = Path("documents/chunks") / f"{args.strategy}.jsonl"
     chunks = list(ChunkStore.load(chunks_path))
     corpus_hash = ga.checksum(chunks_path)
-    settings = {k: v for k, v in vars(args).items() if k not in ("resume", "workers", "run_dir", "questions")}
+    settings = {k: v for k, v in vars(args).items()
+                if k not in ("resume", "workers", "run_dir", "questions", "allow_code_change")}
     settings.update(questions=questions, corpus_sha256=corpus_hash, temperature=0,
                     prompt_sha256=ga.fingerprint(generation.SYSTEM_PROMPT),
                     query_prompt_sha256=ga.fingerprint(QUERY_PROMPT),
@@ -174,7 +183,11 @@ def main(argv=None):
     if manifest.exists():
         if not args.resume:
             raise SystemExit("run exists; use --resume")
-        if json.loads(manifest.read_text())["fingerprint"] != signature:
+        saved = json.loads(manifest.read_text())
+        # runs started before --read-note existed used the "question" note
+        loose = lambda st: ga.fingerprint({"read_note": "question", **{k: v for k, v in st.items() if k != "runner_sha256"}})
+        if saved["fingerprint"] != signature and not (
+                args.allow_code_change and "settings" in saved and loose(saved["settings"]) == loose(settings)):
             raise SystemExit("settings changed; choose a new --run-dir")
     else:
         ga.save_json(manifest, {"fingerprint": signature, "settings": settings,
@@ -225,12 +238,20 @@ def main(argv=None):
                     out.append(g)
         return out
     retriever = LockedRetriever(ga.build_retriever(args, chunks, corpus_hash))
-    client = create_embedding_client().with_options(max_retries=0)
+    client = create_embedding_client().with_options(max_retries=2)
     model = args.chat_model
     stop = threading.Event()
     print_lock = threading.Lock()
     rows, errors = {}, {}
     todo = []
+
+    def apply_reads(context, reads):
+        """Append each targeted figure reading to its chunk text (a copy), so it can be quoted."""
+        if not reads:
+            return context
+        return [dataclasses.replace(c, text=without_data(c.text) + READ_NOTES[args.read_note] + reads[c.chunk_id])
+                if c.chunk_id in reads else c for c in context]
+
     for q in questions:
         cp = answers / f"{ga.fingerprint(q['id'])}.json"
         if cp.exists():
@@ -241,13 +262,6 @@ def main(argv=None):
             todo.append(q)
     if todo:
         retriever.fit(chunks)
-
-    def apply_reads(context, reads):
-        """Append each targeted figure reading to its chunk text (a copy), so it can be quoted."""
-        if not reads:
-            return context
-        return [dataclasses.replace(c, text=without_data(c.text) + READ_NOTE + reads[c.chunk_id])
-                if c.chunk_id in reads else c for c in context]
 
     def figure_reads(question, context, limit=None, prompt=None, skip=()):
         reads = {}
