@@ -158,6 +158,9 @@ def main(argv=None):
     p.add_argument("--sample-top-k", type=int, default=None, help="vLLM top_k for sampling")
     p.add_argument("--figure-rescue", type=int, default=0,
                    help="if the answer is is_blank, re-read up to N unread figures with a relaxed prompt")
+    p.add_argument("--context-order", choices=("rank", "reverse", "shuffle"), default="rank",
+                   help="order of passages shown to the answerer (shuffle is seeded per question)")
+    p.add_argument("--order-seed", type=int, default=0, help="seed for --context-order shuffle")
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--allow-code-change", action="store_true",
@@ -176,7 +179,8 @@ def main(argv=None):
     corpus_hash = ga.checksum(chunks_path)
     settings = {k: v for k, v in vars(args).items()
                 if k not in ("resume", "workers", "run_dir", "questions", "allow_code_change")
-                and not (k == "figure_dir" and v is None)}
+                and not (k == "figure_dir" and v is None)
+                and not (k == "context_order" and v == "rank") and not (k == "order_seed" and v == 0)}
     if args.temperature:
         generation.SAMPLING = {"temperature": args.temperature,
                                **({"top_p": args.top_p} if args.top_p else {}),
@@ -287,8 +291,18 @@ def main(argv=None):
                 reads[c.chunk_id] = " ".join(reply.split())[:600]
         return reads
 
+    def ordered(question, passages):
+        if args.context_order == "reverse":
+            return passages[::-1]
+        if args.context_order == "shuffle":
+            out = list(passages)
+            __import__("random").Random(f"{args.order_seed}:{question['id']}").shuffle(out)
+            return out
+        return passages
+
     def gen(question, passages, trace):
         trace.clear()
+        passages = ordered(question, passages)
         return generate_answer(question, passages, model=model, client=client, max_tokens=args.max_output_tokens,
                                length_retries=args.length_retries, validation_retries=args.validation_retries,
                                trace=trace)
