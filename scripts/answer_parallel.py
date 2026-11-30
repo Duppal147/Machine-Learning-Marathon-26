@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import csv
+import dataclasses
 import json
 import sys
 import threading
@@ -24,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import generate_answers as ga  # noqa: E402
 from wattbot import config  # noqa: E402
-from wattbot import generation  # noqa: E402
+from wattbot import figures, generation  # noqa: E402
+from wattbot.figure_qa import read_with_retry  # noqa: E402
 from wattbot.chunking import ChunkStore  # noqa: E402
 from wattbot.embeddings import create_embedding_client  # noqa: E402
 from wattbot.generation import (COLUMNS, GenerationValidationError, generate_answer,  # noqa: E402
@@ -75,6 +77,44 @@ def plan_queries(question, *, client, model, limit, max_tokens, length_retries):
     return [q for q in dict.fromkeys(cleaned) if q != question["question"]][:limit]
 
 
+figures.ANSWER_PROMPTS["relaxed"] = """Answer the question using only the figure image.
+
+Caption and text extracted from the figure: {context}
+
+Question: {question}
+
+If the figure plainly concerns a different subject, reply exactly "not in figure". Names may be
+shortened or vary slightly between the question and the figure (for example a model family name
+without its prefix); match on what is plotted. Otherwise read the requested value carefully: give
+the number(s) on the first line with units, and on the second line say which panel, series and bar
+or point you read."""
+READ_NOTE = "\nDirect reading of the original figure image for this question (more exact than an estimate): "
+
+
+def figure_header(text):
+    """Axis, legend and caption lines of a figure chunk, without its eyeballed data table or summary."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith(("Data:", "Summary:")):
+            break
+        out.append(line)
+    return "\n".join(out)[:1500]
+
+
+def without_data(text):
+    """A figure chunk with its eyeballed data table removed (the targeted reading replaces it)."""
+    lines, skip = [], False
+    for line in text.splitlines():
+        if line.startswith("Data:"):
+            skip = True
+            continue
+        if skip and line.startswith("|"):
+            continue
+        skip = False
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--questions", type=Path, required=True)
@@ -102,6 +142,11 @@ def main(argv=None):
     p.add_argument("--doc-cap", type=int, default=120000, help="max characters per included document")
     p.add_argument("--prompt-file", type=Path, help="replace the system prompt")
     p.add_argument("--verify", action="store_true", help="second pass that checks and corrects the draft")
+    p.add_argument("--figure-read", type=int, default=0, help="re-read up to N figure images for the question")
+    p.add_argument("--figure-top", type=int, default=8, help="only figures among the top M passages")
+    p.add_argument("--figure-prompt", default="scope")
+    p.add_argument("--figure-rescue", type=int, default=0,
+                   help="if the answer is is_blank, re-read up to N unread figures with a relaxed prompt")
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--resume", action="store_true")
     args = p.parse_args(argv)
@@ -190,12 +235,32 @@ def main(argv=None):
         cp = answers / f"{ga.fingerprint(q['id'])}.json"
         if cp.exists():
             rec = json.loads(cp.read_text())
-            ctx = [by_id[k] for k in rec["passage_ids"]]
+            ctx = apply_reads([by_id[k] for k in rec["passage_ids"]], rec.get("figure_reads"))
             rows[q["id"]] = validate_answer(q, rec["raw_response"], ctx)
         else:
             todo.append(q)
     if todo:
         retriever.fit(chunks)
+
+    def apply_reads(context, reads):
+        """Append each targeted figure reading to its chunk text (a copy), so it can be quoted."""
+        if not reads:
+            return context
+        return [dataclasses.replace(c, text=without_data(c.text) + READ_NOTE + reads[c.chunk_id])
+                if c.chunk_id in reads else c for c in context]
+
+    def figure_reads(question, context, limit=None, prompt=None, skip=()):
+        reads = {}
+        cands = [c for c in context[:args.figure_top] if c.kind == "figure" and c.chunk_id not in skip]
+        for c in cands[:limit or args.figure_read]:
+            image = figures.figure_image_path(c.doc_id, c.metadata.get("figure_index", -1))
+            if not image.exists():
+                continue
+            reply = read_with_retry(client, model, question["question"], image, figure_header(c.text), figures.MAX_TOKENS,
+                                    None, prompt=prompt or args.figure_prompt).strip()
+            if reply and "not in figure" not in reply.lower()[:40]:
+                reads[c.chunk_id] = " ".join(reply.split())[:600]
+        return reads
 
     def gen(question, passages, trace):
         trace.clear()
@@ -232,6 +297,9 @@ def main(argv=None):
                             context.append(chunks[i])
             if args.expand_tables:
                 context = context + referenced_tables(context, chunks, args.expand_tables)
+            if args.figure_read:
+                record["figure_reads"] = figure_reads(question, context)
+                context = apply_reads(context, record["figure_reads"])
             row, raw = gen(question, context, trace)
             if args.followup_queries and row["answer_value"] == "is_blank":
                 def follow(q, explanation):
@@ -242,6 +310,14 @@ def main(argv=None):
                 row, raw, context, record["followup"] = ga.search_again(
                     question, row, raw, context, chunks, retriever,
                     lambda q, ps: gen(q, ps, trace), follow, args.followup_k)
+            if args.figure_rescue and row["answer_value"] == "is_blank":
+                done = set(record.get("figure_reads") or {})
+                rescue = figure_reads(question, context, limit=args.figure_rescue, prompt="relaxed", skip=done)
+                record["figure_rescue"] = sorted(rescue)
+                if rescue:
+                    record["figure_reads"] = {**(record.get("figure_reads") or {}), **rescue}
+                    context = apply_reads([by_id[c.chunk_id] for c in context], record["figure_reads"])
+                    row, raw = gen(question, context, trace)
             if args.verify and row["answer_value"] != "is_blank":
                 record["draft_response"] = raw
                 try:
