@@ -151,6 +151,9 @@ def main(argv=None):
     p.add_argument("--figure-top", type=int, default=8, help="only figures among the top M passages")
     p.add_argument("--figure-prompt", default="scope")
     p.add_argument("--read-note", choices=sorted(READ_NOTES), default="question")
+    p.add_argument("--temperature", type=float, default=0.0, help="answer sampling temperature (0 = greedy)")
+    p.add_argument("--top-p", type=float, default=None)
+    p.add_argument("--sample-top-k", type=int, default=None, help="vLLM top_k for sampling")
     p.add_argument("--figure-rescue", type=int, default=0,
                    help="if the answer is is_blank, re-read up to N unread figures with a relaxed prompt")
     p.add_argument("--workers", type=int, default=6)
@@ -171,7 +174,11 @@ def main(argv=None):
     corpus_hash = ga.checksum(chunks_path)
     settings = {k: v for k, v in vars(args).items()
                 if k not in ("resume", "workers", "run_dir", "questions", "allow_code_change")}
-    settings.update(questions=questions, corpus_sha256=corpus_hash, temperature=0,
+    if args.temperature:
+        generation.SAMPLING = {"temperature": args.temperature,
+                               **({"top_p": args.top_p} if args.top_p else {}),
+                               **({"extra_body": {"top_k": args.sample_top_k}} if args.sample_top_k else {})}
+    settings.update(questions=questions, corpus_sha256=corpus_hash,
                     prompt_sha256=ga.fingerprint(generation.SYSTEM_PROMPT),
                     query_prompt_sha256=ga.fingerprint(QUERY_PROMPT),
                     generator_sha256=ga.checksum(Path(generation.__file__)),

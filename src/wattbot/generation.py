@@ -154,6 +154,11 @@ def validate_answer(question: dict, raw_response: str, passages: list[Chunk]) ->
     return row
 
 
+# Decoding settings for answer generation; callers may switch to sampling (e.g. Qwen3's recommended
+# temperature 0.6 / top_p 0.95 / top_k 20 for thinking mode). Default is greedy.
+SAMPLING: dict = {"temperature": 0}
+
+
 def _complete(client, model: str, messages: list[dict], max_tokens: int, length_retries: int,
               attempts: list[dict]) -> str:
     """Return one finished reply, growing only the completion budget if it is truncated."""
@@ -162,7 +167,7 @@ def _complete(client, model: str, messages: list[dict], max_tokens: int, length_
         detail = {"max_output_tokens": budget}
         attempts.append(detail)
         response = call_with_retry(lambda: client.chat.completions.create(
-            model=model, temperature=0, max_tokens=budget,
+            model=model, max_tokens=budget, **SAMPLING,
             response_format={"type": "json_object"}, messages=messages,
         ))
         choices = getattr(response, "choices", None)
