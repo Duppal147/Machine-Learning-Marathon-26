@@ -150,6 +150,8 @@ def main(argv=None):
     p.add_argument("--figure-read", type=int, default=0, help="re-read up to N figure images for the question")
     p.add_argument("--figure-top", type=int, default=8, help="only figures among the top M passages")
     p.add_argument("--figure-prompt", default="scope")
+    p.add_argument("--figure-dir", default=None,
+                   help="read figure images from this directory instead of documents/figures (e.g. higher-resolution crops)")
     p.add_argument("--read-note", choices=sorted(READ_NOTES), default="question")
     p.add_argument("--temperature", type=float, default=0.0, help="answer sampling temperature (0 = greedy)")
     p.add_argument("--top-p", type=float, default=None)
@@ -173,7 +175,8 @@ def main(argv=None):
     chunks = list(ChunkStore.load(chunks_path))
     corpus_hash = ga.checksum(chunks_path)
     settings = {k: v for k, v in vars(args).items()
-                if k not in ("resume", "workers", "run_dir", "questions", "allow_code_change")}
+                if k not in ("resume", "workers", "run_dir", "questions", "allow_code_change")
+                and not (k == "figure_dir" and v is None)}
     if args.temperature:
         generation.SAMPLING = {"temperature": args.temperature,
                                **({"top_p": args.top_p} if args.top_p else {}),
@@ -274,7 +277,8 @@ def main(argv=None):
         reads = {}
         cands = [c for c in context[:args.figure_top] if c.kind == "figure" and c.chunk_id not in skip]
         for c in cands[:limit or args.figure_read]:
-            image = figures.figure_image_path(c.doc_id, c.metadata.get("figure_index", -1))
+            image = figures.figure_image_path(c.doc_id, c.metadata.get("figure_index", -1),
+                                              **({"root": Path(args.figure_dir)} if args.figure_dir else {}))
             if not image.exists():
                 continue
             reply = read_with_retry(client, model, question["question"], image, figure_header(c.text), figures.MAX_TOKENS,
