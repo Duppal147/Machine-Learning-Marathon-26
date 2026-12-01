@@ -153,9 +153,6 @@ def main(argv=None):
     p.add_argument("--figure-dir", default=None,
                    help="read figure images from this directory instead of documents/figures (e.g. higher-resolution crops)")
     p.add_argument("--read-note", choices=sorted(READ_NOTES), default="question")
-    p.add_argument("--temperature", type=float, default=0.0, help="answer sampling temperature (0 = greedy)")
-    p.add_argument("--top-p", type=float, default=None)
-    p.add_argument("--sample-top-k", type=int, default=None, help="vLLM top_k for sampling")
     p.add_argument("--figure-rescue", type=int, default=0,
                    help="if the answer is is_blank, re-read up to N unread figures with a relaxed prompt")
     p.add_argument("--context-order", choices=("rank", "reverse", "shuffle"), default="rank",
@@ -181,11 +178,7 @@ def main(argv=None):
                 if k not in ("resume", "workers", "run_dir", "questions", "allow_code_change")
                 and not (k == "figure_dir" and v is None)
                 and not (k == "context_order" and v == "rank") and not (k == "order_seed" and v == 0)}
-    if args.temperature:
-        generation.SAMPLING = {"temperature": args.temperature,
-                               **({"top_p": args.top_p} if args.top_p else {}),
-                               **({"extra_body": {"top_k": args.sample_top_k}} if args.sample_top_k else {})}
-    settings.update(questions=questions, corpus_sha256=corpus_hash,
+    settings.update(questions=questions, corpus_sha256=corpus_hash, temperature=0,
                     prompt_sha256=ga.fingerprint(generation.SYSTEM_PROMPT),
                     query_prompt_sha256=ga.fingerprint(QUERY_PROMPT),
                     generator_sha256=ga.checksum(Path(generation.__file__)),
