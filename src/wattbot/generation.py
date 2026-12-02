@@ -22,29 +22,16 @@ Return one JSON object with exactly these fields:
     symbols. Preserve numeric precision and convert to the supplied expected unit when
     necessary; the expected unit sets the scale even if the question names another, e.g.
     2.5 million with expected unit liters is \"2500000\". Write numbers as plain digits
-    without thousands separators. Common unit conversions:
-    - 1 TWh = 1000 GWh = 1,000,000 MWh
-    - 1 Mt CO2e = 1,000,000 t CO2e
-    - Percentages: 0.25 with expected unit % is \"25\"
-    If a table or passage states a value in a different unit than requested, compute and
-    return the converted value.
-    For a term, give only the shortest phrase from the passage that answers the question,
-    with no extra qualifiers and not a full sentence.
+    without thousands separators. For a term, give only the shortest phrase from the
+    passage that answers the question, with no extra qualifiers and not a full sentence.
     For True/False use \"1\"/\"0\". If multiple values or range endpoints are
     requested, return all of them in parentheses, e.g. \"(2,5)\".
   explanation: a concise evidence-based justification, including any calculation (string)
   evidence: a list of objects with chunk_id and quote. Copy each quote verbatim from
     that chunk's text. Cite only passages actually supporting the answer.
-
-Abstention policy: Set answer_value to \"is_blank\" (with evidence [] ) ONLY when the
-passages contain no information at all about the topic. If a passage discusses the
-topic but gives an approximate, partial, or indirect answer, extract the best available
-value rather than abstaining. A value from a table, chart description, or inline
-statistic counts as sufficient evidence. When the question asks for a specific year or
-entity and the passage has the data for that year or entity, answer even if surrounding
-context is thin. Do not guess beyond what the evidence states, but do not abstain when
-the evidence contains a usable answer.
-Never fabricate a quote. Return only JSON, without Markdown."""
+If the supplied evidence is insufficient, set answer_value to \"is_blank\", evidence to
+[], and explain the limitation. Do not guess. Never fabricate a quote.
+Return only JSON, without Markdown."""
 FOLLOWUP_PROMPT = """A question could not be answered from the passages found so far. Write
 search queries for the specific missing facts named in the explanation. Each query is a short
 standalone search for one fact, naming the entity and metric. Do not answer the question or
@@ -118,13 +105,6 @@ def validate_answer(question: dict, raw_response: str, passages: list[Chunk]) ->
         raise GenerationValidationError("evidence must be a list")
     row = {key: question[key] for key in ("id", "question", "answer_unit")}
     row.update({key: payload[key].strip() for key in ("answer", "answer_value", "explanation")})
-    # Strip stray units or symbols the model sometimes attaches to the value.
-    answer_val = row["answer_value"]
-    if answer_val.endswith("%"):
-        answer_val = answer_val[:-1].strip()
-    if answer_val.startswith("~") or answer_val.startswith("≈"):
-        answer_val = answer_val[1:].strip()
-    row["answer_value"] = answer_val
     if _THOUSANDS.fullmatch(row["answer_value"]):
         # The scorer parses numbers with float(), which rejects "100,000".
         row["answer_value"] = row["answer_value"].replace(",", "")
@@ -132,29 +112,6 @@ def validate_answer(question: dict, raw_response: str, passages: list[Chunk]) ->
             c.isdigit() for c in row["answer_value"].lstrip("-0.")) >= 7:
         # No paper prints 1.3333333; a division reported at full precision misses a 3-figure gold.
         row["answer_value"] = format(Decimal(f"{float(row['answer_value']):.3g}").normalize(), "f")
-    # Clean up thousands separators inside parenthesized lists: "(2,500,3,000)" → "(2500,3000)"
-    if row["answer_value"].startswith("(") and row["answer_value"].endswith(")"):
-        inner = row["answer_value"][1:-1]
-        parts = []
-        for part in inner.split(","):
-            part = part.strip()
-            if _THOUSANDS.fullmatch(part):
-                part = part.replace(",", "")
-            parts.append(part)
-        # Re-join: the original split on commas may have split thousands separators.
-        # Reassemble by trying numeric parsing on adjacent fragments.
-        cleaned = []
-        i = 0
-        while i < len(parts):
-            # Try joining with next part(s) to see if it was a thousands-separated number
-            merged = parts[i]
-            if merged and merged[-1].isdigit() and i + 1 < len(parts) and len(parts[i + 1]) == 3 and parts[i + 1].isdigit():
-                while i + 1 < len(parts) and len(parts[i + 1]) == 3 and parts[i + 1].isdigit():
-                    i += 1
-                    merged += parts[i]
-            cleaned.append(merged)
-            i += 1
-        row["answer_value"] = "(" + ",".join(cleaned) + ")"
     if row["answer_value"] == "is_blank":
         if evidence:
             raise GenerationValidationError("an abstention must have empty evidence")
@@ -257,11 +214,7 @@ def generate_answer(question: dict, passages: list[Chunk], *, model: str, client
             messages = messages + [
                 {"role": "assistant", "content": raw or ""},
                 {"role": "user", "content": f"That reply was rejected: {error}. Return the corrected "
-                                            "JSON object. Rules: 1) Copy every quote character-for-"
-                                            "character from its passage (whitespace differences are "
-                                            "allowed). 2) Use chunk_id values exactly as they appear "
-                                            "in the passages. 3) If you cannot find a verbatim quote, "
-                                            "pick a different sentence from the same passage."}]
+                                            "JSON object, copying every quote exactly from its passage."}]
 
 
 def followup_queries(question: dict, explanation: str, *, model: str, client, limit: int = 2,
