@@ -1,3 +1,17 @@
+```nix
+code_url: https://github.com/Duppal147/Machine-Learning-Marathon-26/tree/main   # TODO: swap for a tag once you cut one
+writeup_url: https://github.com/Duppal147/Machine-Learning-Marathon-26/blob/claude/happy-ritchie-wommql/docs/method_writeup.md   # TODO: point at main after merging
+generation_model: qwen3.8-27b           # what writes the answers (temperature 0)
+embedding_model: qwen3-vl-embedding-8b  # dense index in ChromaDB, fused with BM25 (lexical, no model)
+reranker_model: BAAI/bge-reranker-large # cross-encoder over the top 40 RRF candidates
+other_models: qwen3.8-27b as the vision model that reads charts (index time and answer-time re-reads) and writes follow-up searches after an abstention; no judge, no router
+leaderboard_score: 0.956                # public leaderboard, v14 (v13 also 0.956); TODO: confirm this is the submission you selected
+external_data: none                     # no fine-tuning; only the provided WattBot corpus and pretrained models
+hardware: TODO                          # chat and embedding models served by the UW BadgerBrain gateway; reranker run locally
+cost_estimate: TODO
+wall_clock: TODO
+```
+
 # 3. Methods
 
 Our pipeline comprises nine parts:
