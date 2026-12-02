@@ -9,6 +9,7 @@ generation_model: qwen3.8-27b
 embedding_model: qwen3-vl-embedding-8b
 reranker_model: BAAI/bge-reranker-large
 other_models: qwen3.8-27b (for figure reading)
+leaderboard_score: 0.956
 external_data: none                     
 hardware:  UW BadgerBrain gateway (chat and embedding models); reranker run locally on a MacBook Pro                         
 cost_estimate: no API spend (UW-Madison hosted gateway)
